@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.4.0](https://github.com/Levizor/pkgmap/compare/v0.3.0...v0.4.0) (2026-12-22)
+
+
+### Features
+
+* add project-level PackageCategory metadata ([2db00fc](https://github.com/Levizor/pkgmap/commit/2db00fc8eeb2f7555360b8bcd9573c322e8f1d1e))
+* add project-level PackageCategory metadata ([435fb13](https://github.com/Levizor/pkgmap/commit/435fb13b4a8fac11bd82b3d88958ac0913e0eb41))
+
 ## [0.3.0](https://github.com/Levizor/pkgmap/compare/v0.2.1...v0.3.0) (2026-11-02)
 
 
