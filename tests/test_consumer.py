@@ -2,7 +2,7 @@ import sqlite3
 from pathlib import Path
 
 from pkgmap.consumer import SQLiteConsumer, build_core_database, load_repos_config
-from pkgmap.schema import PackageRecord, RepoFamilyMap
+from pkgmap.schema import PackageCategory, PackageRecord, RepoFamilyMap
 
 
 def test_sqlite_consumer_ingestion(tmp_path: Path) -> None:
@@ -137,7 +137,7 @@ def test_build_core_database_filters_repos_and_projects(tmp_path: Path) -> None:
         "fedora_41": "fedora",
         "haikuports_master": "haikuports",
     }
-    consumer(records, repo_families)
+    consumer(records, repo_families, {"bat": PackageCategory.RUST})
 
     core_packages, core_repos = build_core_database(full_db, core_db)
     assert core_repos == 3
@@ -153,8 +153,8 @@ def test_build_core_database_filters_repos_and_projects(tmp_path: Path) -> None:
         "nix_unstable",
     ]
 
-    cursor.execute("SELECT name FROM projects ORDER BY name")
-    assert [r[0] for r in cursor.fetchall()] == ["bat", "ripgrep"]
+    cursor.execute("SELECT name, category FROM projects ORDER BY name")
+    assert cursor.fetchall() == [("bat", "rust"), ("ripgrep", None)]
 
     cursor.execute(
         "SELECT alias, target_repo FROM repository_aliases WHERE alias IN ('debian', 'fedora', 'nixpkgs') ORDER BY alias"

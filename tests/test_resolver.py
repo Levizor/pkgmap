@@ -12,6 +12,7 @@ from pkgmap.resolver import (
     resolve_project,
     resolve_repo_name,
 )
+from pkgmap.schema import PackageCategory
 
 
 @pytest.fixture
@@ -23,7 +24,8 @@ def mock_db(tmp_path: Path) -> Path:
     cursor.executescript("""
     CREATE TABLE projects (
         id INTEGER PRIMARY KEY,
-        name TEXT UNIQUE NOT NULL
+        name TEXT UNIQUE NOT NULL,
+        category TEXT
     );
 
     CREATE TABLE repositories (
@@ -48,12 +50,13 @@ def mock_db(tmp_path: Path) -> Path:
 
     CREATE INDEX idx_package_name ON packages (package_name);
 
-    INSERT INTO projects (id, name) VALUES
-        (1, 'bat'),
-        (2, 'ripgrep'),
-        (3, 'emacs-magit'),
-        (4, 'typst'),
-        (5, 'haskell:typst');
+    INSERT INTO projects (id, name, category) VALUES
+        (1, 'bat', NULL),
+        (2, 'ripgrep', NULL),
+        (3, 'emacs-magit', 'emacs'),
+        (4, 'typst', NULL),
+        (5, 'haskell:typst', 'haskell'),
+        (6, 'fonts:roboto', 'font');
 
     INSERT INTO repositories (id, name, family, package_count) VALUES
         (1, 'debian_12', 'debian', 100),
@@ -74,7 +77,8 @@ def mock_db(tmp_path: Path) -> Path:
         (4, 2, 'typst', '0.15.1'),
         (5, 2, 'haskell-typst', '0.12'),
         (4, 3, 'typst', '0.15.1'),
-        (5, 3, 'haskellPackages.typst', '0.12');
+        (5, 3, 'haskellPackages.typst', '0.12'),
+        (6, 3, 'roboto', '3.016');
     """)
     conn.commit()
     conn.close()
@@ -157,6 +161,7 @@ def test_resolve_nix_typst_exact_match(mock_db: Path) -> None:
     assert res_haskell is not None
     assert res_haskell.name == "haskell-typst"
     assert res_haskell.version == "0.12"
+    assert res_haskell.category is PackageCategory.HASKELL
 
     # Reverse resolution from Arch to Nixpkgs
     res_arch_to_nix = resolve(
@@ -270,13 +275,13 @@ def test_resolve_fallback_to_source_project_name_and_ranking(tmp_path: Path) -> 
     db_path = tmp_path / "gcc_test.sqlite"
     conn = sqlite3.connect(db_path)
     conn.executescript("""
-    CREATE TABLE projects (id INTEGER PRIMARY KEY, name TEXT UNIQUE);
+    CREATE TABLE projects (id INTEGER PRIMARY KEY, name TEXT UNIQUE, category TEXT);
     CREATE TABLE repositories (id INTEGER PRIMARY KEY, name TEXT UNIQUE, family TEXT, package_count INTEGER);
     CREATE TABLE repository_aliases (alias TEXT PRIMARY KEY, target_repo TEXT);
     CREATE TABLE packages (project_id INTEGER, repo_id INTEGER, package_name TEXT, version TEXT, PRIMARY KEY (project_id, repo_id, package_name)) WITHOUT ROWID;
     CREATE INDEX idx_package_name ON packages (package_name);
 
-    INSERT INTO projects VALUES (1, 'gcc-wrapper'), (2, 'gcc');
+    INSERT INTO projects VALUES (1, 'gcc-wrapper', NULL), (2, 'gcc', NULL);
     INSERT INTO repositories VALUES (1, 'nix_unstable', 'nix', 100), (2, 'gnuguix', 'gnuguix', 100);
     INSERT INTO packages VALUES
         (1, 1, 'gcc', '15.2.0'),
@@ -300,17 +305,28 @@ def test_resolve_fallback_to_source_project_name_and_ranking(tmp_path: Path) -> 
     assert res_to_nix.name == "gcc"
 
 
+def test_resolve_font_category(mock_db: Path) -> None:
+    res = resolve("roboto", from_repo="nixpkgs", to_repo="nixpkgs", db_path=mock_db)
+    assert res is not None
+    assert res.name == "roboto"
+    assert res.category is PackageCategory.FONT
+
+    res_bat = resolve("bat", from_repo="nixpkgs", to_repo="arch", db_path=mock_db)
+    assert res_bat is not None
+    assert res_bat.category is None
+
+
 def test_resolve_nix_unwrapped_packages(tmp_path: Path) -> None:
     db_path = tmp_path / "nix_unwrap_test.sqlite"
     conn = sqlite3.connect(db_path)
     conn.executescript("""
-    CREATE TABLE projects (id INTEGER PRIMARY KEY, name TEXT UNIQUE);
+    CREATE TABLE projects (id INTEGER PRIMARY KEY, name TEXT UNIQUE, category TEXT);
     CREATE TABLE repositories (id INTEGER PRIMARY KEY, name TEXT UNIQUE, family TEXT, package_count INTEGER);
     CREATE TABLE repository_aliases (alias TEXT PRIMARY KEY, target_repo TEXT);
     CREATE TABLE packages (project_id INTEGER, repo_id INTEGER, package_name TEXT, version TEXT, PRIMARY KEY (project_id, repo_id, package_name)) WITHOUT ROWID;
     CREATE INDEX idx_package_name ON packages (package_name);
 
-    INSERT INTO projects VALUES (1, 'kakoune'), (2, 'firefox');
+    INSERT INTO projects VALUES (1, 'kakoune', NULL), (2, 'firefox', NULL);
     INSERT INTO repositories VALUES (1, 'debian_12', 'debian', 100), (2, 'nix_unstable', 'nix', 100);
     INSERT INTO repository_aliases VALUES ('nix', 'nix_unstable'), ('debian', 'debian_12');
     INSERT INTO packages VALUES

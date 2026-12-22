@@ -180,6 +180,7 @@ def resolve_cmd(
                     "version": r.version,
                     "repo": r.repo,
                     "repo_family": r.repo_family,
+                    "category": r.category.value if r.category else None,
                 }
                 for r in items
             ]
@@ -192,6 +193,7 @@ def resolve_cmd(
                         "version": r.version,
                         "repo": r.repo,
                         "repo_family": r.repo_family,
+                        "category": r.category.value if r.category else None,
                     }
                     for r in (
                         batch_results.get(pkg, [])

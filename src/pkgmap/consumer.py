@@ -4,7 +4,12 @@ from collections.abc import Iterable
 from pathlib import Path
 
 from pkgmap.logger import setup_logger
-from pkgmap.schema import PackageRecord, RepoFamilyMap, Repository
+from pkgmap.schema import (
+    PackageRecord,
+    ProjectCategoryMap,
+    RepoFamilyMap,
+    Repository,
+)
 
 logger = setup_logger("pkgmap-consumer")
 
@@ -13,7 +18,8 @@ DEFAULT_REPOS_CONFIG = Path(__file__).with_name("repos.toml")
 SCHEMA_SQL = """
 CREATE TABLE IF NOT EXISTS projects (
     id INTEGER PRIMARY KEY,
-    name TEXT UNIQUE NOT NULL
+    name TEXT UNIQUE NOT NULL,
+    category TEXT
 );
 CREATE TABLE IF NOT EXISTS repositories (
     id INTEGER PRIMARY KEY,
@@ -34,7 +40,9 @@ CREATE TABLE IF NOT EXISTS packages (
 ) WITHOUT ROWID;
 """
 
-INSERT_PROJECTS_QUERY = "INSERT OR IGNORE INTO projects (id, name) VALUES (?, ?)"
+INSERT_PROJECTS_QUERY = (
+    "INSERT OR IGNORE INTO projects (id, name, category) VALUES (?, ?, ?)"
+)
 INSERT_PACKAGES_QUERY = (
     "INSERT OR IGNORE INTO packages (project_id, repo_id, package_name, version) "
     "VALUES (?, ?, ?, ?)"
@@ -114,20 +122,28 @@ class SQLiteConsumer:
     def init_db_schema(self, conn: sqlite3.Connection) -> None:
         conn.executescript(SCHEMA_SQL)
 
-    def send_batch(self, conn: sqlite3.Connection, batch: list[PackageRecord]) -> None:
+    def send_batch(
+        self,
+        conn: sqlite3.Connection,
+        batch: list[PackageRecord],
+        project_categories: ProjectCategoryMap | None = None,
+    ) -> None:
         self.batch_counter += 1
         self.total_records += len(batch)
         logger.info(
             f"Sending batch {self.batch_counter} (size={len(batch):,}, total={self.total_records:,})"
         )
-        new_projects: list[tuple[int, str]] = []
+        new_projects: list[tuple[int, str, str | None]] = []
         rows: list[tuple[int, int, str, str | None]] = []
 
         for pkg in batch:
             if pkg.effname not in self.project_ids:
                 proj_id = len(self.project_ids) + 1
                 self.project_ids[pkg.effname] = proj_id
-                new_projects.append((proj_id, pkg.effname))
+                cat = (
+                    project_categories.get(pkg.effname) if project_categories else None
+                )
+                new_projects.append((proj_id, pkg.effname, str(cat) if cat else None))
             else:
                 proj_id = self.project_ids[pkg.effname]
 
@@ -172,7 +188,10 @@ class SQLiteConsumer:
         conn.commit()
 
     def __call__(
-        self, records: Iterable[PackageRecord], repo_families: RepoFamilyMap
+        self,
+        records: Iterable[PackageRecord],
+        repo_families: RepoFamilyMap,
+        project_categories: ProjectCategoryMap | None = None,
     ) -> None:
         self.output_file.parent.mkdir(parents=True, exist_ok=True)
         self.repo_ids = {}
@@ -193,10 +212,10 @@ class SQLiteConsumer:
         for pkg in records:
             batch.append(pkg)
             if len(batch) >= self.batch_size:
-                self.send_batch(conn, batch)
+                self.send_batch(conn, batch, project_categories)
 
         if batch:
-            self.send_batch(conn, batch)
+            self.send_batch(conn, batch, project_categories)
 
         self.populate_repositories(conn, repo_families)
         _, aliases = load_repos_config(self.repos_config)
@@ -258,8 +277,8 @@ def build_core_database(
         )
         conn.execute(
             """
-            INSERT INTO projects
-            SELECT id, name FROM full.projects
+            INSERT INTO projects (id, name, category)
+            SELECT id, name, category FROM full.projects
             WHERE id IN (SELECT DISTINCT project_id FROM packages)
             """
         )

@@ -17,11 +17,12 @@ from pkgmap.resolver import (
     resolve_batch_all,
     resolve_project,
 )
-from pkgmap.schema import normalize_nix_package_name
+from pkgmap.schema import PackageCategory, normalize_nix_package_name
 
-__version__ = "0.2.0"
+__version__ = "0.4.0"
 __all__ = [
     "DatabaseVariant",
+    "PackageCategory",
     "PackageResolution",
     "ensure_database",
     "get_database_path",

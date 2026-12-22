@@ -1,5 +1,35 @@
 import re
+from enum import StrEnum
 from typing import NamedTuple
+
+
+class PackageCategory(StrEnum):
+    """Normalized project-level package category."""
+
+    FONT = "font"
+    PYTHON = "python"
+    RUST = "rust"
+    HASKELL = "haskell"
+    PERL = "perl"
+    RUBY = "ruby"
+    GO = "go"
+    NODE = "node"
+    PHP = "php"
+    JAVA = "java"
+    LUA = "lua"
+    R = "r"
+    OCAML = "ocaml"
+    LISP = "lisp"
+    SCHEME = "scheme"
+    EMACS = "emacs"
+    VIM = "vim"
+    TEX = "tex"
+    TYPST = "typst"
+    VSCODE = "vscode"
+    ANDROID = "android"
+    GNOME = "gnome"
+    COQ = "coq"
+    OCTAVE = "octave"
 
 
 class Repository(NamedTuple):
@@ -15,6 +45,7 @@ class RepositoryAlias(NamedTuple):
 
 
 type RepoFamilyMap = dict[str, str]
+type ProjectCategoryMap = dict[str, PackageCategory]
 
 
 class PackageRecord(NamedTuple):
@@ -29,6 +60,7 @@ class PackageResolution(NamedTuple):
     version: str | None = None
     repo: str = ""
     repo_family: str = ""
+    category: PackageCategory | None = None
 
 
 # Upstream Repology PostgreSQL schema definition:

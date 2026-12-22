@@ -15,7 +15,9 @@ from pkgmap.consumer import SQLiteConsumer, build_core_database
 from pkgmap.downloader import download_file
 from pkgmap.logger import setup_logger
 from pkgmap.schema import (
+    PackageCategory,
     PackageRecord,
+    ProjectCategoryMap,
     RepoFamilyMap,
     RepologyPackageRow,
 )
@@ -24,9 +26,153 @@ REPOLOGY_LATEST_DUMP_URL = (
     "https://dumps.repology.org/repology-database-dump-latest.sql.zst"
 )
 
+EFFNAME_PREFIX_CATEGORIES: dict[str, PackageCategory] = {
+    "fonts": PackageCategory.FONT,
+    "python": PackageCategory.PYTHON,
+    "rust": PackageCategory.RUST,
+    "haskell": PackageCategory.HASKELL,
+    "perl": PackageCategory.PERL,
+    "ruby": PackageCategory.RUBY,
+    "go": PackageCategory.GO,
+    "node": PackageCategory.NODE,
+    "php": PackageCategory.PHP,
+    "java": PackageCategory.JAVA,
+    "lua": PackageCategory.LUA,
+    "r": PackageCategory.R,
+    "ocaml": PackageCategory.OCAML,
+    "lisp": PackageCategory.LISP,
+    "scheme": PackageCategory.SCHEME,
+    "chicken": PackageCategory.SCHEME,
+    "emacs": PackageCategory.EMACS,
+    "vim": PackageCategory.VIM,
+    "texlive": PackageCategory.TEX,
+    "typst": PackageCategory.TYPST,
+    "vscode": PackageCategory.VSCODE,
+    "android": PackageCategory.ANDROID,
+    "gnome": PackageCategory.GNOME,
+    "coq": PackageCategory.COQ,
+    "octave": PackageCategory.OCTAVE,
+}
+
+FONT_CATEGORIES: frozenset[str] = frozenset(
+    {
+        "applications/fonts",
+        "contrib/fonts",
+        "cross/fonts",
+        "data:font",
+        "desktop.font",
+        "extra/font",
+        "font",
+        "fonts",
+        "fonts/adobe-fonts",
+        "lohit-fonts",
+        "media-fonts",
+        "mplus-outline-fonts",
+        "multiverse/fonts",
+        "nerd-fonts",
+        "non-free/fonts",
+        "openlilylib-fonts",
+        "pty/fonts",
+        "system/fonts",
+        "system/fonts/open type",
+        "system/fonts/true type",
+        "system/fonts/type1",
+        "system/fonts/x11 bitmap",
+        "system/x11/fonts",
+        "universe/fonts",
+        "x11-fonts",
+        "x11_fonts",
+        "xorg.fonts",
+    }
+)
+
+NOISE_CATEGORIES: frozenset[str] = frozenset(
+    {
+        "unspecified",
+        "misc",
+        "universe/misc",
+        "multiverse/misc",
+        "contrib/misc",
+        "system",
+        "aux",
+        "main",
+        "extra",
+        "x11",
+        "user interface/x",
+        "base/x11",
+        "system/x11",
+        "desktop",
+        "other",
+        "unknown",
+        "debug",
+        "multiverse",
+        "universe",
+        "contrib",
+        "non-free",
+        "community",
+    }
+)
+
+NON_FONT_TOOL_CATEGORIES: frozenset[str] = frozenset(
+    {
+        "devel",
+        "lib",
+        "libs",
+        "library",
+        "libraries",
+        "libdevel",
+        "app:console",
+        "app:gui",
+    }
+)
+
+NON_FONT_TOOL_PREFIXES: tuple[str, ...] = (
+    "dev-",
+    "development",
+    "programming",
+)
+
+
+def classify_effname_prefix(effname: str) -> PackageCategory | None:
+    """Return a PackageCategory if effname has a recognized ecosystem prefix."""
+    if ":" not in effname:
+        return None
+    prefix = effname.split(":", 1)[0].lower()
+    return EFFNAME_PREFIX_CATEGORIES.get(prefix)
+
+
+def classify_project_category(
+    effname: str,
+    raw_categories: Iterable[str] = (),
+) -> PackageCategory | None:
+    """Classify a project from its effname prefix and raw Repology categories."""
+    prefix_cat = classify_effname_prefix(effname)
+    if prefix_cat is not None:
+        return prefix_cat
+
+    normalized = {c.strip().lower() for c in raw_categories if c}
+    if not normalized:
+        return None
+
+    font_matches = normalized & FONT_CATEGORIES
+    if not font_matches:
+        return None
+
+    if normalized & NON_FONT_TOOL_CATEGORIES:
+        return None
+    if any(cat.startswith(NON_FONT_TOOL_PREFIXES) for cat in normalized):
+        return None
+
+    other_meaningful = normalized - FONT_CATEGORIES - NOISE_CATEGORIES
+    if len(font_matches) > len(other_meaningful):
+        return PackageCategory.FONT
+
+    return None
+
+
 logger = setup_logger("pkgmap-pipeline", logging.DEBUG, file=True)
 
-OutputConsumer = Callable[[Iterable[PackageRecord], RepoFamilyMap], None]
+OutputConsumer = Callable[..., None]
 
 
 def fetch_latest_database_dump_link(
@@ -94,6 +240,33 @@ def stream_dump_lines(dump: Path) -> Iterator[str]:
                 yield line
 
 
+def _parse_package_row(columns: list[str], line: str) -> RepologyPackageRow | None:
+    parts = line.rstrip("\r\n").split("\t")
+    row = dict(zip(columns, parts, strict=False))
+
+    repo = row.get("repo", "")
+    visiblename = row.get("visiblename", "")
+    effname = row.get("effname", "")
+    if not repo or not visiblename or not effname:
+        return None
+
+    return RepologyPackageRow(
+        repo=repo,
+        family=row.get("family", ""),
+        visiblename=visiblename,
+        effname=effname,
+        srcname=None if row.get("srcname") in (None, r"\N") else row.get("srcname"),
+        version=None if row.get("version") in (None, r"\N") else row.get("version"),
+        category=None if row.get("category") in (None, r"\N") else row.get("category"),
+        subrepo=None if row.get("subrepo") in (None, r"\N") else row.get("subrepo"),
+        origversion=None
+        if row.get("origversion") in (None, r"\N")
+        else row.get("origversion"),
+        flags=int(row["flags"]) if row.get("flags", "").isdigit() else 0,
+        shadow=row.get("shadow") in ("t", "true", "1"),
+    )
+
+
 def parse_repology_records(lines: Iterable[str]) -> Iterator[RepologyPackageRow]:
     """Parse tab-separated package rows from PostgreSQL COPY stream."""
     in_packages = False
@@ -114,38 +287,62 @@ def parse_repology_records(lines: Iterable[str]) -> Iterator[RepologyPackageRow]
                 in_packages = False
                 continue
 
-            parts = line.rstrip("\r\n").split("\t")
-            row = dict(zip(columns, parts, strict=False))
+            parsed = _parse_package_row(columns, line)
+            if parsed is not None:
+                yield parsed
 
-            repo = row.get("repo", "")
-            visiblename = row.get("visiblename", "")
-            effname = row.get("effname", "")
-            if not repo or not visiblename or not effname:
+
+def parse_repology_dump(
+    lines: Iterable[str],
+    project_categories: ProjectCategoryMap,
+) -> Iterator[RepologyPackageRow]:
+    """Stream package rows while populating project_categories from category_metapackages."""
+    section: str | None = None
+    columns: list[str] = []
+    raw_categories: dict[str, set[str]] = {}
+    cat_idx = 0
+    eff_idx = 1
+
+    for line in lines:
+        if line.startswith("COPY "):
+            table_part = line[5 : line.find("(")].strip()
+            table_name = table_part.split(".")[-1]
+            if table_name in ("category_metapackages", "packages"):
+                section = table_name
+                col_str = line[line.find("(") + 1 : line.rfind(")")]
+                columns = [c.strip().strip('"') for c in col_str.split(",")]
+                if table_name == "category_metapackages":
+                    cat_idx = columns.index("category") if "category" in columns else 0
+                    eff_idx = columns.index("effname") if "effname" in columns else 1
                 continue
 
-            yield RepologyPackageRow(
-                repo=repo,
-                family=row.get("family", ""),
-                visiblename=visiblename,
-                effname=effname,
-                srcname=None
-                if row.get("srcname") in (None, r"\N")
-                else row.get("srcname"),
-                version=None
-                if row.get("version") in (None, r"\N")
-                else row.get("version"),
-                category=None
-                if row.get("category") in (None, r"\N")
-                else row.get("category"),
-                subrepo=None
-                if row.get("subrepo") in (None, r"\N")
-                else row.get("subrepo"),
-                origversion=None
-                if row.get("origversion") in (None, r"\N")
-                else row.get("origversion"),
-                flags=int(row["flags"]) if row.get("flags", "").isdigit() else 0,
-                shadow=row.get("shadow") in ("t", "true", "1"),
-            )
+        if section == "category_metapackages":
+            if line.startswith(r"\.") or line.startswith("\\."):
+                for effname, cats in raw_categories.items():
+                    classified = classify_project_category(effname, cats)
+                    if classified is not None:
+                        project_categories[effname] = classified
+                raw_categories.clear()
+                section = None
+                continue
+
+            parts = line.rstrip("\r\n").split("\t")
+            if len(parts) > max(cat_idx, eff_idx):
+                raw_categories.setdefault(parts[eff_idx], set()).add(parts[cat_idx])
+            continue
+
+        if section == "packages":
+            if line.startswith(r"\.") or line.startswith("\\."):
+                section = None
+                continue
+
+            parsed = _parse_package_row(columns, line)
+            if parsed is not None:
+                if parsed.effname not in project_categories:
+                    prefix_cat = classify_effname_prefix(parsed.effname)
+                    if prefix_cat is not None:
+                        project_categories[parsed.effname] = prefix_cat
+                yield parsed
 
 
 def do_fn(
@@ -160,10 +357,11 @@ def do_fn(
 
 def run_pipeline(dump: Path, consumer: OutputConsumer) -> None:
     lines = stream_dump_lines(dump)
-    raw_records = parse_repology_records(lines)
+    project_categories: ProjectCategoryMap = {}
+    raw_records = parse_repology_dump(lines, project_categories)
     repo_families: RepoFamilyMap = {}
     packages = do_fn(raw_records, repo_families)
-    consumer(packages, repo_families)
+    consumer(packages, repo_families, project_categories)
 
 
 def set_github_output(**kwargs: str) -> None:
