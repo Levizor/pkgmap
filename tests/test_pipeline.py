@@ -6,17 +6,25 @@ import zstandard as zstd
 
 from pkgmap.consumer import SQLiteConsumer
 from pkgmap.pipeline import (
+    classify_project_category,
     do_fn,
     download_dump_file,
     fetch_latest_database_dump_link,
     generate_release_notes,
     main,
+    parse_repology_dump,
     parse_repology_records,
     run_pipeline,
     set_github_output,
     stream_dump_lines,
 )
-from pkgmap.schema import PackageRecord, RepoFamilyMap, RepologyPackageRow
+from pkgmap.schema import (
+    PackageCategory,
+    PackageRecord,
+    ProjectCategoryMap,
+    RepoFamilyMap,
+    RepologyPackageRow,
+)
 
 
 def test_do_fn_filters_shadow_and_populates_repo_families() -> None:
@@ -272,3 +280,87 @@ def test_pipeline_main_with_release_notes(tmp_path: Path, monkeypatch) -> None:
     assert "tag=db-2026-10-09" in gh_text
     assert "core_packages=1" in gh_text
     assert "core_repos=1" in gh_text
+
+
+def test_classify_project_category() -> None:
+    # Ecosystem prefixes
+    assert classify_project_category("fonts:roboto") == PackageCategory.FONT
+    assert classify_project_category("python:requests") == PackageCategory.PYTHON
+    assert classify_project_category("haskell:typst") == PackageCategory.HASKELL
+    assert classify_project_category("rust:serde") == PackageCategory.RUST
+    assert classify_project_category("texlive:amsmath") == PackageCategory.TEX
+    assert classify_project_category("chicken:matchable") == PackageCategory.SCHEME
+
+    # Non-prefixed real font with font categories and noise
+    assert (
+        classify_project_category(
+            "atkinson-hyperlegible",
+            ["fonts", "media-fonts", "x11-fonts", "Unspecified", "misc"],
+        )
+        == PackageCategory.FONT
+    )
+
+    # Font tools/libraries must NOT be classified as FONT
+    assert (
+        classify_project_category(
+            "afdko",
+            ["fonts", "x11-fonts", "devel", "Development/Python", "python"],
+        )
+        is None
+    )
+    assert (
+        classify_project_category(
+            "font-util",
+            ["fonts", "media-fonts", "x11-fonts", "development/x11", "app:console"],
+        )
+        is None
+    )
+    assert (
+        classify_project_category(
+            "alfont",
+            ["System/Libraries", "Unspecified", "x11-fonts"],
+        )
+        is None
+    )
+
+    # Unrelated package
+    assert classify_project_category("curl", ["net", "utils", "www"]) is None
+
+
+def test_parse_repology_dump_categories(tmp_path: Path) -> None:
+    mock_sql = (
+        'COPY repology.category_metapackages (category, effname, "unique") FROM stdin;\n'
+        "fonts\tatkinson-hyperlegible\tf\n"
+        "media-fonts\tatkinson-hyperlegible\tf\n"
+        "x11-fonts\tafdko\tf\n"
+        "Development/Python\tafdko\tf\n"
+        "\\.\n"
+        "COPY repology.packages (repo, family, visiblename, effname, srcname, version, category, shadow) FROM stdin;\n"
+        "nix_unstable\tnix\troboto\tfonts:roboto\troboto\t3.016\t\\N\tf\n"
+        "nix_unstable\tnix\tatkinson-hyperlegible\tatkinson-hyperlegible\tatkinson-hyperlegible\t1.0\t\\N\tf\n"
+        "nix_unstable\tnix\tafdko\tafdko\tafdko\t4.0\t\\N\tf\n"
+        "\\.\n"
+    )
+    project_categories: ProjectCategoryMap = {}
+    rows = list(
+        parse_repology_dump(mock_sql.splitlines(keepends=True), project_categories)
+    )
+    assert len(rows) == 3
+    assert project_categories == {
+        "fonts:roboto": PackageCategory.FONT,
+        "atkinson-hyperlegible": PackageCategory.FONT,
+    }
+
+    dump_path = tmp_path / "cats.sql.zst"
+    dump_path.write_bytes(zstd.ZstdCompressor().compress(mock_sql.encode("utf-8")))
+    output_db = tmp_path / "pkgmap.db"
+    run_pipeline(dump=dump_path, consumer=SQLiteConsumer(output_file=output_db))
+
+    conn = sqlite3.connect(output_db)
+    stored = dict(conn.execute("SELECT name, category FROM projects").fetchall())
+    conn.close()
+    assert stored == {
+        "fonts:roboto": "font",
+        "atkinson-hyperlegible": "font",
+        "afdko": None,
+    }

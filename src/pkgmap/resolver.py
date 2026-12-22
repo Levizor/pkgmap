@@ -4,10 +4,21 @@ from pathlib import Path
 
 from pkgmap.db import ensure_database
 from pkgmap.schema import (
+    PackageCategory,
     PackageResolution,
     Repository,
     normalize_nix_package_name,
 )
+
+
+def _parse_category(raw: str | None) -> PackageCategory | None:
+    if not raw:
+        return None
+    try:
+        return PackageCategory(raw)
+    except ValueError:
+        return None
+
 
 DEFAULT_ALIASES: dict[str, str] = {
     "debian": "debian_12",
@@ -173,8 +184,9 @@ def resolve_batch_all(
 
             if src_repo:
                 sql = f"""
-                SELECT src.package_name, dst.package_name, dst.version, dst_repo.name, dst_repo.family
+                SELECT src.package_name, dst.package_name, dst.version, dst_repo.name, dst_repo.family, pr.category
                 FROM packages src
+                JOIN projects pr ON src.project_id = pr.id
                 JOIN repositories src_repo ON src.repo_id = src_repo.id
                 JOIN packages dst ON src.project_id = dst.project_id
                 JOIN repositories dst_repo ON dst.repo_id = dst_repo.id
@@ -183,7 +195,7 @@ def resolve_batch_all(
                 params: list[str] = [src_repo, *chunk]
             else:
                 sql = f"""
-                SELECT pr.name, dst.package_name, dst.version, dst_repo.name, dst_repo.family
+                SELECT pr.name, dst.package_name, dst.version, dst_repo.name, dst_repo.family, pr.category
                 FROM projects pr
                 JOIN packages dst ON pr.id = dst.project_id
                 JOIN repositories dst_repo ON dst.repo_id = dst_repo.id
@@ -211,6 +223,7 @@ def resolve_batch_all(
                             version=row[2],
                             repo=row[3],
                             repo_family=repo_family,
+                            category=_parse_category(row[5]),
                         )
                     )
 
@@ -226,7 +239,7 @@ def resolve_batch_all(
 
                     u_placeholders = ",".join("?" for _ in proj_to_pkgs)
                     fallback_sql = f"""
-                    SELECT DISTINCT pr.name, dst.package_name, dst.version, dst_repo.name, dst_repo.family
+                    SELECT DISTINCT pr.name, dst.package_name, dst.version, dst_repo.name, dst_repo.family, pr.category
                     FROM projects pr
                     JOIN packages src ON pr.id = src.project_id
                     JOIN repositories src_repo ON src.repo_id = src_repo.id
@@ -255,6 +268,7 @@ def resolve_batch_all(
                                         version=row[2],
                                         repo=row[3],
                                         repo_family=repo_family,
+                                        category=_parse_category(row[5]),
                                     )
                                 )
 
