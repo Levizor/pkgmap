@@ -32,7 +32,13 @@ jobs:
 
       - name: Download latest database releases
         run: |
-          gh release download --repo ${{ github.repository }} --pattern 'pkgmap*.db.zst' --dir web/ --clobber
+          TAG=$(gh release list --repo ${{ github.repository }} --limit 100 --json tagName --jq '[.[] | .tagName | select(startswith("db-"))] | sort | last')
+          if [ -z "$TAG" ]; then
+            echo "No db-* release found" >&2
+            exit 1
+          fi
+          echo "Downloading database release: $TAG"
+          gh release download "$TAG" --repo ${{ github.repository }} --pattern 'pkgmap*.db.zst' --dir web/ --clobber
           ls -lh web/pkgmap*.db.zst
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
