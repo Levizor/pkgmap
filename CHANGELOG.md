@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.5.0](https://github.com/Levizor/pkgmap/compare/v0.4.0...v0.5.0) (2026-12-25)
+
+
+### Features
+
+* **nix:** normalize versioned interpreter package-set prefixes ([0ac7533](https://github.com/Levizor/pkgmap/commit/0ac75337c37826da988529bb24602760d0daa1d5))
+* **nix:** normalize versioned interpreter package-set prefixes ([e4e0671](https://github.com/Levizor/pkgmap/commit/e4e0671f295b74b4d04ebebd77c8c0172e37531c))
+
 ## [0.4.0](https://github.com/Levizor/pkgmap/compare/v0.3.0...v0.4.0) (2026-12-22)
 
 
