@@ -10,17 +10,18 @@ if (self.sqlite3InitModuleState) {
   self.sqlite3InitModuleState.sqlite3Dir = SQLITE_WASM_DIR;
 }
 
+const GITHUB_RELEASES_API_URL = "https://api.github.com/repos/Levizor/pkgmap/releases?per_page=30";
+const DB_RELEASE_TAG_PREFIX = "db-";
+
 const DB_CONFIGS = {
   core: {
     filename: "pkgmap-core.db.zst",
-    releaseUrl: "https://github.com/Levizor/pkgmap/releases/latest/download/pkgmap-core.db.zst",
     opfsName: "/pkgmap-core.db",
     legacyName: "pkgmap-core.db",
     label: "core database",
   },
   full: {
     filename: "pkgmap.db.zst",
-    releaseUrl: "https://github.com/Levizor/pkgmap/releases/latest/download/pkgmap.db.zst",
     opfsName: "/pkgmap.db",
     legacyName: "pkgmap.db",
     label: "full database",
@@ -46,10 +47,34 @@ function queryRows(sql, params = []) {
   });
 }
 
+async function resolveLatestDbReleaseUrl(filename) {
+  const resp = await fetch(GITHUB_RELEASES_API_URL, {
+    headers: { Accept: "application/vnd.github+json" },
+  });
+  if (!resp.ok) {
+    throw new Error(`Failed to list GitHub releases: HTTP ${resp.status}`);
+  }
+  const releases = await resp.json();
+  const candidates = [];
+  for (const r of Array.isArray(releases) ? releases : []) {
+    if (r?.draft || typeof r?.tag_name !== "string" || !r.tag_name.startsWith(DB_RELEASE_TAG_PREFIX)) {
+      continue;
+    }
+    const asset = (r.assets || []).find(a => a?.name === filename && a?.browser_download_url);
+    if (asset) candidates.push({ tag: r.tag_name, url: asset.browser_download_url });
+  }
+  if (!candidates.length) {
+    throw new Error(`Could not find a '${DB_RELEASE_TAG_PREFIX}*' release containing '${filename}'`);
+  }
+  candidates.sort((a, b) => (a.tag < b.tag ? 1 : a.tag > b.tag ? -1 : 0));
+  return candidates[0].url;
+}
+
 async function fetchVariantResponse(cfg) {
   let resp = await fetch(cfg.filename);
   if (!resp.ok) {
-    resp = await fetch(cfg.releaseUrl);
+    const releaseUrl = await resolveLatestDbReleaseUrl(cfg.filename);
+    resp = await fetch(releaseUrl);
     if (!resp.ok) throw new Error(`Failed to download ${cfg.label}: HTTP ${resp.status}`);
   }
   return resp;

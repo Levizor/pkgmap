@@ -1,4 +1,8 @@
+import json
 import os
+import re
+import urllib.error
+import urllib.request
 from pathlib import Path
 from typing import Literal
 
@@ -15,11 +19,18 @@ DEFAULT_CACHE_DIR = Path.home() / ".cache" / "pkgmap"
 DEFAULT_DB_PATH = DEFAULT_CACHE_DIR / "pkgmap.db"
 DEFAULT_CORE_DB_PATH = DEFAULT_CACHE_DIR / "pkgmap-core.db"
 
-GITHUB_RELEASE_LATEST_URL = (
-    "https://github.com/Levizor/pkgmap/releases/latest/download/pkgmap.db.zst"
+GITHUB_REPO = "Levizor/pkgmap"
+GITHUB_RELEASES_API_URL = (
+    f"https://api.github.com/repos/{GITHUB_REPO}/releases?per_page=30"
 )
-GITHUB_RELEASE_CORE_LATEST_URL = (
-    "https://github.com/Levizor/pkgmap/releases/latest/download/pkgmap-core.db.zst"
+GITHUB_RELEASES_ATOM_URL = f"https://github.com/{GITHUB_REPO}/releases.atom"
+GITHUB_RELEASE_DOWNLOAD_URL = (
+    f"https://github.com/{GITHUB_REPO}/releases/download/{{tag}}/{{filename}}"
+)
+DB_RELEASE_TAG_PREFIX = "db-"
+
+_ATOM_TAG_RE = re.compile(
+    rf'/releases/tag/({re.escape(DB_RELEASE_TAG_PREFIX)}[^"/\s<>]+)'
 )
 
 _default_variant: DatabaseVariant = "full"
@@ -61,12 +72,89 @@ def resolve_cli_variant(full: bool = False, core: bool = False) -> DatabaseVaria
     return "core"
 
 
-def get_database_url(variant: DatabaseVariant | None = None) -> str:
-    """Return the GitHub release download URL for the given database variant."""
+def get_database_filename(variant: DatabaseVariant | None = None) -> str:
+    """Return the compressed release asset filename for the given database variant."""
     effective = variant or get_default_variant()
-    if effective == "core":
-        return GITHUB_RELEASE_CORE_LATEST_URL
-    return GITHUB_RELEASE_LATEST_URL
+    return "pkgmap-core.db.zst" if effective == "core" else "pkgmap.db.zst"
+
+
+def _resolve_db_url_from_api(filename: str) -> str | None:
+    headers = {
+        "Accept": "application/vnd.github+json",
+        "User-Agent": "pkgmap",
+    }
+    token = os.environ.get("GITHUB_TOKEN") or os.environ.get("GH_TOKEN")
+    if token:
+        headers["Authorization"] = f"Bearer {token}"
+
+    req = urllib.request.Request(GITHUB_RELEASES_API_URL, headers=headers)
+    with urllib.request.urlopen(req, timeout=15) as resp:
+        releases = json.loads(resp.read().decode("utf-8"))
+
+    if not isinstance(releases, list):
+        return None
+
+    candidates: list[tuple[str, str]] = []
+    for release in releases:
+        if not isinstance(release, dict) or release.get("draft"):
+            continue
+        tag = str(release.get("tag_name") or "")
+        if not tag.startswith(DB_RELEASE_TAG_PREFIX):
+            continue
+        for asset in release.get("assets") or []:
+            if (
+                isinstance(asset, dict)
+                and asset.get("name") == filename
+                and asset.get("browser_download_url")
+            ):
+                candidates.append((tag, str(asset["browser_download_url"])))
+                break
+
+    if not candidates:
+        return None
+    return max(candidates, key=lambda item: item[0])[1]
+
+
+def _resolve_db_url_from_atom(filename: str) -> str | None:
+    req = urllib.request.Request(
+        GITHUB_RELEASES_ATOM_URL,
+        headers={"User-Agent": "pkgmap"},
+    )
+    with urllib.request.urlopen(req, timeout=15) as resp:
+        feed = resp.read().decode("utf-8", errors="replace")
+
+    tags = _ATOM_TAG_RE.findall(feed)
+    if not tags:
+        return None
+    latest_tag = max(tags)
+    return GITHUB_RELEASE_DOWNLOAD_URL.format(tag=latest_tag, filename=filename)
+
+
+def get_database_url(variant: DatabaseVariant | None = None) -> str:
+    """Resolve the download URL for the latest `db-*` release matching the given variant."""
+    filename = get_database_filename(variant)
+
+    try:
+        api_url = _resolve_db_url_from_api(filename)
+        if api_url:
+            return api_url
+    except (urllib.error.URLError, OSError, json.JSONDecodeError, ValueError) as exc:
+        logger.debug(
+            f"GitHub API lookup for {DB_RELEASE_TAG_PREFIX}* releases failed: {exc}"
+        )
+
+    try:
+        atom_url = _resolve_db_url_from_atom(filename)
+        if atom_url:
+            return atom_url
+    except (urllib.error.URLError, OSError) as exc:
+        logger.debug(
+            f"GitHub Atom feed lookup for {DB_RELEASE_TAG_PREFIX}* releases failed: {exc}"
+        )
+
+    raise RuntimeError(
+        f"Could not find a '{DB_RELEASE_TAG_PREFIX}*' release containing '{filename}'."
+    )
 
 
 def get_database_path(

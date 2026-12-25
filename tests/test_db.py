@@ -1,3 +1,6 @@
+import io
+import json
+import urllib.error
 from pathlib import Path
 from unittest.mock import patch
 
@@ -7,10 +10,9 @@ import zstandard as zstd
 from pkgmap.db import (
     DEFAULT_CORE_DB_PATH,
     DEFAULT_DB_PATH,
-    GITHUB_RELEASE_CORE_LATEST_URL,
-    GITHUB_RELEASE_LATEST_URL,
     decompress_zstd_file,
     ensure_database,
+    get_database_filename,
     get_database_path,
     get_database_url,
     get_default_variant,
@@ -47,13 +49,123 @@ def test_set_default_variant_and_urls(monkeypatch) -> None:
         set_default_variant("core")
         assert get_default_variant() == "core"
         assert get_database_path() == DEFAULT_CORE_DB_PATH.expanduser().resolve()
-        assert get_database_url() == GITHUB_RELEASE_CORE_LATEST_URL
-        assert get_database_url(variant="full") == GITHUB_RELEASE_LATEST_URL
+        assert get_database_filename() == "pkgmap-core.db.zst"
+        assert get_database_filename(variant="full") == "pkgmap.db.zst"
 
         with pytest.raises(ValueError):
             set_default_variant("invalid")  # type: ignore[arg-type]
     finally:
         set_default_variant("full")
+
+
+class _FakeHttpResponse(io.BytesIO):
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *args):
+        self.close()
+
+
+def test_get_database_url_filters_db_releases_from_api() -> None:
+    releases = [
+        {
+            "tag_name": "v0.5.0",
+            "draft": False,
+            "assets": [],
+        },
+        {
+            "tag_name": "db-2026-12-26",
+            "draft": True,
+            "assets": [
+                {
+                    "name": "pkgmap-core.db.zst",
+                    "browser_download_url": "https://example.invalid/draft/pkgmap-core.db.zst",
+                }
+            ],
+        },
+        {
+            "tag_name": "db-2026-12-24",
+            "draft": False,
+            "assets": [
+                {
+                    "name": "pkgmap-core.db.zst",
+                    "browser_download_url": "https://example.invalid/db-2026-12-24/pkgmap-core.db.zst",
+                },
+                {
+                    "name": "pkgmap.db.zst",
+                    "browser_download_url": "https://example.invalid/db-2026-12-24/pkgmap.db.zst",
+                },
+            ],
+        },
+        {
+            "tag_name": "db-2026-12-25",
+            "draft": False,
+            "assets": [
+                {
+                    "name": "pkgmap-core.db.zst",
+                    "browser_download_url": "https://example.invalid/db-2026-12-25/pkgmap-core.db.zst",
+                },
+                {
+                    "name": "pkgmap.db.zst",
+                    "browser_download_url": "https://example.invalid/db-2026-12-25/pkgmap.db.zst",
+                },
+            ],
+        },
+    ]
+    payload = json.dumps(releases).encode("utf-8")
+
+    with patch(
+        "urllib.request.urlopen",
+        side_effect=lambda *a, **kw: _FakeHttpResponse(payload),
+    ):
+        assert (
+            get_database_url("core")
+            == "https://example.invalid/db-2026-12-25/pkgmap-core.db.zst"
+        )
+        assert (
+            get_database_url("full")
+            == "https://example.invalid/db-2026-12-25/pkgmap.db.zst"
+        )
+
+
+def test_get_database_url_falls_back_to_atom_on_api_error() -> None:
+    atom_feed = """\
+    <feed>
+      <entry><link rel="alternate" href="https://github.com/Levizor/pkgmap/releases/tag/v0.5.0"/></entry>
+      <entry><link rel="alternate" href="https://github.com/Levizor/pkgmap/releases/tag/v0.4.0"/></entry>
+      <entry><link rel="alternate" href="https://github.com/Levizor/pkgmap/releases/tag/db-2026-12-25"/></entry>
+      <entry><link rel="alternate" href="https://github.com/Levizor/pkgmap/releases/tag/db-2026-12-24"/></entry>
+    </feed>
+    """.encode("utf-8")
+
+    def fake_urlopen(req, timeout=15):
+        if "api.github.com" in req.full_url:
+            raise urllib.error.HTTPError(
+                req.full_url, 403, "rate limit exceeded", {}, None
+            )
+        return _FakeHttpResponse(atom_feed)
+
+    with patch("urllib.request.urlopen", side_effect=fake_urlopen):
+        assert (
+            get_database_url("core")
+            == "https://github.com/Levizor/pkgmap/releases/download/db-2026-12-25/pkgmap-core.db.zst"
+        )
+
+
+def test_get_database_url_raises_when_no_db_release_found() -> None:
+    only_code = json.dumps(
+        [{"tag_name": "v0.5.0", "draft": False, "assets": []}]
+    ).encode("utf-8")
+    atom_only_code = b'<feed><entry><link href="https://github.com/Levizor/pkgmap/releases/tag/v0.5.0"/></entry></feed>'
+
+    def fake_urlopen(req, timeout=15):
+        if "api.github.com" in req.full_url:
+            return _FakeHttpResponse(only_code)
+        return _FakeHttpResponse(atom_only_code)
+
+    with patch("urllib.request.urlopen", side_effect=fake_urlopen):
+        with pytest.raises(RuntimeError, match="db-"):
+            get_database_url("core")
 
 
 def test_resolve_cli_variant(tmp_path: Path, monkeypatch) -> None:
@@ -95,7 +207,13 @@ def test_update_database(tmp_path: Path) -> None:
     ) -> None:
         dest_path.write_bytes(compressed_content)
 
-    with patch("pkgmap.db.download_file", side_effect=fake_download_file):
+    with (
+        patch(
+            "pkgmap.db.get_database_url",
+            return_value="https://example.invalid/db-2026-12-25/pkgmap.db.zst",
+        ),
+        patch("pkgmap.db.download_file", side_effect=fake_download_file),
+    ):
         result_path = update_database(db_path=target_db, show_progress=False)
         assert result_path == target_db.resolve()
         assert target_db.read_bytes() == original_content
