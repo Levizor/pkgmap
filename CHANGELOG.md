@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.5.1](https://github.com/Levizor/pkgmap/compare/v0.5.0...v0.5.1) (2026-12-25)
+
+
+### Bug Fixes
+
+* **db:** filter latest database release strictly to db-* tags ([5686a88](https://github.com/Levizor/pkgmap/commit/5686a88cf3dcbee717069df0e2fedcb24ffeb783))
+* **db:** filter latest database release strictly to db-* tags ([25cb1c2](https://github.com/Levizor/pkgmap/commit/25cb1c2260bd7c9acee7ccde341daac8d192892d))
+
 ## [0.5.0](https://github.com/Levizor/pkgmap/compare/v0.4.0...v0.5.0) (2026-12-25)
 
 
