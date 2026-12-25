@@ -356,6 +356,15 @@ function resolveRepos(repoSlug) {
   return prefixRow ? [prefixRow] : [];
 }
 
+function normalizeNixPackageName(name) {
+  return name
+    .replace(/-unwrapped(?=($|["_-]))/g, "")
+    .replace(/^python3\d+Packages\./, "python3Packages.")
+    .replace(/^perl5\d*Packages\./, "perlPackages.")
+    .replace(/^php\d+Extensions\./, "phpExtensions.")
+    .replace(/^rubyPackages_\d+_\d+\./, "rubyPackages.");
+}
+
 function handleMatrix(queryId, name) {
   if (!db || !name?.trim()) return postMessage({ type: "matrix_result", id: queryId, error: "Empty query" });
   const term = name.trim().toLowerCase();
@@ -363,19 +372,25 @@ function handleMatrix(queryId, name) {
     const effname = resolveCanonicalEffname(term);
     if (!effname) return postMessage({ type: "matrix_result", id: queryId, found: false, query: term });
 
-    const allPackages = queryRows(`
+    const seen = new Set();
+    const allPackages = [];
+    for (const p of queryRows(`
       SELECT r.name as repo_name, r.family as repo_family, p.package_name, p.version, r.package_count
       FROM projects pr
       JOIN packages p ON pr.id = p.project_id
       JOIN repositories r ON p.repo_id = r.id
       WHERE pr.name = ?
       ORDER BY r.package_count DESC;
-    `, [effname]).map(p => {
+    `, [effname])) {
       if (p.repo_family === "nix") {
-        p.package_name = p.package_name.replace(/-unwrapped(?=($|["_-]))/g, "");
+        p.package_name = normalizeNixPackageName(p.package_name);
       }
-      return p;
-    });
+      const key = `${p.repo_name}\0${p.package_name}\0${p.version ?? ""}`;
+      if (!seen.has(key)) {
+        seen.add(key);
+        allPackages.push(p);
+      }
+    }
 
     postMessage({
       type: "matrix_result", id: queryId, found: true, query: term,
@@ -429,6 +444,10 @@ function handleBatchResolve(queryId, packages, fromRepo, toRepo) {
     const results = uniqueInputs.map(inputPkg => {
       const lower = inputPkg.toLowerCase();
       let matches = !isGeneric ? queryStrictPkg(inputPkg) : queryDstPkg(inputPkg);
+      if (!matches.length && !isGeneric && srcRepos[0]?.family === "nix") {
+        const normalizedInput = normalizeNixPackageName(inputPkg);
+        if (normalizedInput !== inputPkg) matches = queryStrictPkg(normalizedInput);
+      }
       if (!matches.length) matches = !isGeneric ? queryStrictProj(inputPkg) : queryDstProj(inputPkg);
       if (isGeneric && !matches.length) {
         const eff = resolveCanonicalEffname(inputPkg) || queryRows("SELECT pr.name FROM packages p JOIN projects pr ON p.project_id = pr.id WHERE p.package_name = ? LIMIT 1;", [inputPkg])[0]?.name;
@@ -437,8 +456,13 @@ function handleBatchResolve(queryId, packages, fromRepo, toRepo) {
 
       if (matches.length > 0) {
         if (dstRepos[0]?.family === "nix") {
-          matches.forEach(m => {
-            m.package_name = m.package_name.replace(/-unwrapped(?=($|["_-]))/g, "");
+          const seen = new Set();
+          matches = matches.filter(m => {
+            m.package_name = normalizeNixPackageName(m.package_name);
+            const key = `${m.dst_repo_name}\0${m.package_name}\0${m.version ?? ""}`;
+            if (seen.has(key)) return false;
+            seen.add(key);
+            return true;
           });
         }
         sortBatchMatches(matches, lower);

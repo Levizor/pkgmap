@@ -11,6 +11,7 @@ This document defines core conventions, architecture, and standards for `pkgmap`
 - **`src/pkgmap/`**: Python client library and CLI. Manages local caching (`~/.cache/pkgmap/pkgmap.db`), lazy database downloads from GitHub releases, and provides `resolve(package, from_repo, to_repo)`.
 - **`tests/`**: Unit and integration test suite using `pytest` and `tmp_path`.
 - **`.github/workflows/`**: Automation workflows for periodic database generation, release publishing, and library CI.
+- **Nix normalization**: Nix attribute normalization (`-unwrapped` stripping and unversioned interpreter package-set aliases) lives in `normalize_nix_package_name()` (`src/pkgmap/schema.py`) and is mirrored in `src/pkgmap/resolver.py` and `web/worker.js` — keep all three in sync.
 
 ## Database Schema
 The database uses a project-centered star schema and repository metadata to enable any-to-any repository resolution with minimal storage overhead:

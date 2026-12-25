@@ -7,6 +7,7 @@ from pkgmap.schema import (
     PackageCategory,
     PackageResolution,
     Repository,
+    nix_unversioned_like_pattern,
     normalize_nix_package_name,
 )
 
@@ -177,12 +178,27 @@ def resolve_batch_all(
         dst_repo = (
             resolve_repo_name(conn, to_repo, fallback=fallback) if to_repo else None
         )
+        src_family: str | None = None
+        if src_repo:
+            cursor.execute(
+                "SELECT family FROM repositories WHERE name = ?", (src_repo,)
+            )
+            fam_row = cursor.fetchone()
+            src_family = str(fam_row[0]) if fam_row else None
 
         for i in range(0, len(unique_pkgs), BATCH_CHUNK_SIZE):
             chunk = unique_pkgs[i : i + BATCH_CHUNK_SIZE]
-            placeholders = ",".join("?" for _ in chunk)
+            lookup_to_inputs: dict[str, list[str]] = {}
 
             if src_repo:
+                for pkg in chunk:
+                    lookup_to_inputs.setdefault(pkg, []).append(pkg)
+                    if src_family == "nix":
+                        norm = normalize_nix_package_name(pkg)
+                        if norm != pkg:
+                            lookup_to_inputs.setdefault(norm, []).append(pkg)
+                query_keys = list(lookup_to_inputs.keys())
+                placeholders = ",".join("?" for _ in query_keys)
                 sql = f"""
                 SELECT src.package_name, dst.package_name, dst.version, dst_repo.name, dst_repo.family, pr.category
                 FROM packages src
@@ -192,8 +208,9 @@ def resolve_batch_all(
                 JOIN repositories dst_repo ON dst.repo_id = dst_repo.id
                 WHERE src_repo.name = ? AND src.package_name IN ({placeholders})
                 """
-                params: list[str] = [src_repo, *chunk]
+                params: list[str] = [src_repo, *query_keys]
             else:
+                placeholders = ",".join("?" for _ in chunk)
                 sql = f"""
                 SELECT pr.name, dst.package_name, dst.version, dst_repo.name, dst_repo.family, pr.category
                 FROM projects pr
@@ -212,20 +229,64 @@ def resolve_batch_all(
             cursor.execute(sql, params)
             for row in cursor.fetchall():
                 key = row[0]
-                if key in results:
+                target_keys = (
+                    lookup_to_inputs.get(key, [])
+                    if src_repo
+                    else ([key] if key in results else [])
+                )
+                if target_keys:
                     name = row[1]
                     repo_family = row[4]
                     if repo_family == "nix":
                         name = normalize_nix_package_name(name)
-                    results[key].append(
-                        PackageResolution(
-                            name=name,
-                            version=row[2],
-                            repo=row[3],
-                            repo_family=repo_family,
-                            category=_parse_category(row[5]),
-                        )
+                    resolution = PackageResolution(
+                        name=name,
+                        version=row[2],
+                        repo=row[3],
+                        repo_family=repo_family,
+                        category=_parse_category(row[5]),
                     )
+                    for input_key in target_keys:
+                        results[input_key].append(resolution)
+
+            if src_repo and src_family == "nix":
+                still_unmatched = [pkg for pkg in chunk if not results[pkg]]
+                for pkg in still_unmatched:
+                    norm = normalize_nix_package_name(pkg)
+                    pattern = nix_unversioned_like_pattern(norm)
+                    if pattern is None:
+                        continue
+                    like_sql = """
+                    SELECT src.package_name, dst.package_name, dst.version, dst_repo.name, dst_repo.family, pr.category
+                    FROM packages src
+                    JOIN projects pr ON src.project_id = pr.id
+                    JOIN repositories src_repo ON src.repo_id = src_repo.id
+                    JOIN packages dst ON src.project_id = dst.project_id
+                    JOIN repositories dst_repo ON dst.repo_id = dst_repo.id
+                    WHERE src_repo.name = ? AND src.package_name LIKE ? ESCAPE '\\'
+                    """
+                    like_params: list[str] = [src_repo, pattern]
+                    if dst_repo:
+                        like_sql += " AND dst_repo.name = ?"
+                        like_params.append(dst_repo)
+                    like_sql += " ORDER BY 1, dst_repo.name, dst.package_name;"
+                    cursor.execute(like_sql, like_params)
+                    for row in cursor.fetchall():
+                        if normalize_nix_package_name(row[0]) != norm:
+                            continue
+                        name = row[1]
+                        repo_family = row[4]
+                        if repo_family == "nix":
+                            name = normalize_nix_package_name(name)
+                        results[pkg].append(
+                            PackageResolution(
+                                name=name,
+                                version=row[2],
+                                repo=row[3],
+                                repo_family=repo_family,
+                                category=_parse_category(row[5]),
+                            )
+                        )
 
             if src_repo:
                 unmatched = [pkg for pkg in chunk if not results[pkg]]

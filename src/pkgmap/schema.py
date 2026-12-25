@@ -68,9 +68,41 @@ class PackageResolution(NamedTuple):
 REPOLOGY_SCHEMA_URL = "https://github.com/repology/repology-updater/blob/master/sql.d/schema/create_schema_tables.sql"
 
 
+NIX_PACKAGE_SET_ALIASES: tuple[tuple[re.Pattern[str], str], ...] = (
+    (re.compile(r"^python3\d+Packages\."), "python3Packages."),
+    (re.compile(r"^perl5\d*Packages\."), "perlPackages."),
+    (re.compile(r"^php\d+Extensions\."), "phpExtensions."),
+    (re.compile(r"^rubyPackages_\d+_\d+\."), "rubyPackages."),
+)
+
+_NIX_UNVERSIONED_LIKE_PREFIXES: tuple[tuple[str, str], ...] = (
+    ("python3Packages.", "python3%Packages."),
+    ("perlPackages.", "perl5%Packages."),
+    ("phpExtensions.", "php%Extensions."),
+    ("rubyPackages.", "rubyPackages_%."),
+)
+
+
 def normalize_nix_package_name(name: str) -> str:
-    """Normalize Nix package names by stripping unwrapped derivation markers."""
-    return re.sub(r"-unwrapped(?=($|[\"_-]))", "", name)
+    """Normalize Nix package names by stripping unwrapped markers and interpreter set versions."""
+    normalized = re.sub(r"-unwrapped(?=($|[\"_-]))", "", name)
+    for pattern, replacement in NIX_PACKAGE_SET_ALIASES:
+        updated = pattern.sub(replacement, normalized, count=1)
+        if updated != normalized:
+            return updated
+    return normalized
+
+
+def nix_unversioned_like_pattern(name: str) -> str | None:
+    """Return a SQL LIKE pattern (ESCAPE '\\') matching versioned rows for an unversioned Nix alias."""
+    for alias_prefix, like_prefix in _NIX_UNVERSIONED_LIKE_PREFIXES:
+        if name.startswith(alias_prefix):
+            suffix = name[len(alias_prefix) :]
+            escaped = (
+                suffix.replace("\\", "\\\\").replace("%", r"\%").replace("_", r"\_")
+            )
+            return f"{like_prefix}{escaped}"
+    return None
 
 
 class RepologyPackageRow(NamedTuple):
