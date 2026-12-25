@@ -355,3 +355,76 @@ def test_resolve_nix_unwrapped_packages(tmp_path: Path) -> None:
     all_res = resolve_all("firefox", from_repo="debian", to_repo="nix", db_path=db_path)
     assert len(all_res) == 1
     assert all_res[0].name == "firefox"
+
+
+def test_resolve_nix_versioned_package_sets(tmp_path: Path) -> None:
+    db_path = tmp_path / "nix_py_sets.sqlite"
+    conn = sqlite3.connect(db_path)
+    conn.executescript("""
+    CREATE TABLE projects (id INTEGER PRIMARY KEY, name TEXT UNIQUE, category TEXT);
+    CREATE TABLE repositories (id INTEGER PRIMARY KEY, name TEXT UNIQUE, family TEXT, package_count INTEGER);
+    CREATE TABLE repository_aliases (alias TEXT PRIMARY KEY, target_repo TEXT);
+    CREATE TABLE packages (project_id INTEGER, repo_id INTEGER, package_name TEXT, version TEXT, PRIMARY KEY (project_id, repo_id, package_name)) WITHOUT ROWID;
+    CREATE INDEX idx_package_name ON packages (package_name);
+
+    INSERT INTO projects VALUES
+        (1, 'qtile', NULL),
+        (2, 'qtile-extras', NULL),
+        (3, 'top-qtile', NULL),
+        (4, 'lua-lpeg', 'lua'),
+        (5, 'qtile-norm', NULL);
+    INSERT INTO repositories VALUES
+        (1, 'arch', 'arch', 100),
+        (2, 'nix_unstable', 'nix', 100);
+    INSERT INTO repository_aliases VALUES ('nixpkgs', 'nix_unstable');
+    INSERT INTO packages VALUES
+        (1, 1, 'qtile', '0.37.1'),
+        (1, 2, 'python313Packages.qtile', '0.37.1'),
+        (1, 2, 'python314Packages.qtile', '0.37.1'),
+        (2, 1, 'qtile-extras', '0.37.1'),
+        (2, 2, 'python313Packages.qtile-extras', '0.37.1'),
+        (3, 1, 'top-qtile', '0.25.0'),
+        (3, 2, 'top-qtile', '0.25.0'),
+        (3, 2, 'python314Packages.top-qtile', '0.25.0'),
+        (4, 1, 'lua51-lpeg', '1.1.0'),
+        (4, 2, 'lua51Packages.lpeg', '1.1.0'),
+        (5, 1, 'qtile-norm', '0.37.1'),
+        (5, 2, 'python3Packages.qtile-norm', '0.37.1');
+    """)
+    conn.commit()
+    conn.close()
+
+    # Forward resolution collapses 313/314 duplicates into a single unversioned alias
+    qtile_all = resolve_all(
+        "qtile", from_repo="arch", to_repo="nixpkgs", db_path=db_path
+    )
+    assert [r.name for r in qtile_all] == ["python3Packages.qtile"]
+
+    # Top-level attr still outranks nested package-set attr
+    top_res = resolve("top-qtile", from_repo="arch", to_repo="nixpkgs", db_path=db_path)
+    assert top_res is not None
+    assert top_res.name == "top-qtile"
+
+    # Reverse lookups against a normalized DB accept versioned and unversioned names
+    for attr in (
+        "python314Packages.qtile-norm",
+        "python313Packages.qtile-norm",
+        "python3Packages.qtile-norm",
+    ):
+        rev = resolve(attr, from_repo="nixpkgs", to_repo="arch", db_path=db_path)
+        assert rev is not None
+        assert rev.name == "qtile-norm"
+
+    # Reverse lookup against a legacy DB matches exact package only (not qtile-extras)
+    legacy_rev = resolve(
+        "python3Packages.qtile", from_repo="nixpkgs", to_repo="arch", db_path=db_path
+    )
+    assert legacy_rev is not None
+    assert legacy_rev.name == "qtile"
+
+    # Incompatible Lua package sets remain versioned
+    lua_res = resolve(
+        "lua51-lpeg", from_repo="arch", to_repo="nixpkgs", db_path=db_path
+    )
+    assert lua_res is not None
+    assert lua_res.name == "lua51Packages.lpeg"

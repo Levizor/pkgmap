@@ -161,6 +161,21 @@ for pkg, match in results.items():
 
 ---
 
+## Nixpkgs Package Name Normalization
+
+For Nix repositories (`family = "nix"`), `pkgmap` normalizes attribute names during pipeline ingestion, query resolution, and in the Web UI:
+
+- **`-unwrapped` suffixes** are stripped (e.g. `kakoune-unwrapped` → `kakoune`, `kdePackages.sddm-unwrapped` → `kdePackages.sddm`).
+- **Versioned interpreter package-set prefixes** are collapsed to their unversioned nixpkgs aliases so results stay valid across stable and unstable channels, avoid picking the oldest version alphabetically, and deduplicate redundant rows:
+  - `python3\d+Packages.<pkg>` → `python3Packages.<pkg>`
+  - `perl5\d*Packages.<pkg>` → `perlPackages.<pkg>`
+  - `php\d+Extensions.<pkg>` → `phpExtensions.<pkg>`
+  - `rubyPackages_\d+_\d+.<pkg>` → `rubyPackages.<pkg>`
+- **Intentionally kept versioned**: standalone runtimes/packages (`python314`, `openjdk21`, `postgresql_16`, `qt5.*`/`qt6.*`) and incompatible Lua sets (`lua51Packages.*` vs `lua54Packages.*`).
+- **Reverse lookups**: querying either versioned (`python314Packages.qtile`) or unversioned (`python3Packages.qtile`) attribute names from a Nix repo matches cleanly against both normalized and older pre-rebuild databases.
+
+---
+
 ## Configuration
 
 By default, databases are cached at:

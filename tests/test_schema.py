@@ -138,3 +138,51 @@ def test_normalize_nix_package_name() -> None:
         == "haskellPackages.unwrapped-functors"
     )
     assert normalize_nix_package_name("bat") == "bat"
+
+    # Versioned interpreter package-set prefixes collapse to unversioned aliases
+    assert (
+        normalize_nix_package_name("python311Packages.qtile") == "python3Packages.qtile"
+    )
+    assert (
+        normalize_nix_package_name("python313Packages.qtile") == "python3Packages.qtile"
+    )
+    assert (
+        normalize_nix_package_name("python314Packages.qtile") == "python3Packages.qtile"
+    )
+    assert (
+        normalize_nix_package_name("python314Packages.foo-unwrapped")
+        == "python3Packages.foo"
+    )
+    assert normalize_nix_package_name("perl538Packages.DBI") == "perlPackages.DBI"
+    assert normalize_nix_package_name("perl5Packages.DBI") == "perlPackages.DBI"
+    assert normalize_nix_package_name("php84Extensions.redis") == "phpExtensions.redis"
+    assert (
+        normalize_nix_package_name("rubyPackages_3_4.rubocop") == "rubyPackages.rubocop"
+    )
+    assert (
+        normalize_nix_package_name("rubyPackages_4_0.rubocop") == "rubyPackages.rubocop"
+    )
+
+    # Standalone versioned runtimes, incompatible Lua sets, and major toolkit splits stay as-is
+    for unchanged in (
+        "python314",
+        "python314FreeThreading",
+        "lua51Packages.lpeg",
+        "lua54Packages.lgi",
+        "openjdk21",
+        "postgresql_16",
+        "qt6.qtbase",
+        "php84",
+        "ruby_3_4",
+    ):
+        assert normalize_nix_package_name(unchanged) == unchanged
+
+    python_row = RepologyPackageRow(
+        repo="nix_unstable",
+        family="nix",
+        visiblename="qtile",
+        effname="qtile",
+        srcname="python314Packages.qtile",
+        category="python314Packages",
+    )
+    assert python_row.to_package_record().package_name == "python3Packages.qtile"
