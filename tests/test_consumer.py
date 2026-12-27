@@ -107,10 +107,11 @@ def test_sqlite_consumer_ingestion(tmp_path: Path) -> None:
 
 def test_load_default_repos_config() -> None:
     core_repos, aliases = load_repos_config()
-    assert len(core_repos) == 10
+    assert len(core_repos) == 11
     assert "nix_unstable" in core_repos
     assert "debian_unstable" in core_repos
     assert "fedora" in core_repos
+    assert "flathub" in core_repos
     assert aliases["nixpkgs"] == "nix_unstable"
     assert aliases["debian"] == "debian_unstable"
 

@@ -1,4 +1,5 @@
 import io
+import json
 import logging
 import os
 import re
@@ -13,6 +14,15 @@ import zstandard as zstd
 
 from pkgmap.consumer import SQLiteConsumer, build_core_database
 from pkgmap.downloader import download_file
+from pkgmap.flathub import (
+    FLATHUB_REPO_FAMILY,
+    FLATHUB_REPO_NAME,
+    FlathubApp,
+    collect_target_urls,
+    load_flathub_appstream,
+    match_flathub_apps,
+    normalize_url,
+)
 from pkgmap.logger import setup_logger
 from pkgmap.schema import (
     PackageCategory,
@@ -292,28 +302,84 @@ def parse_repology_records(lines: Iterable[str]) -> Iterator[RepologyPackageRow]
                 yield parsed
 
 
+# Repology LinkType enum values for upstream homepage and upstream repository.
+_UPSTREAM_LINK_TYPES = frozenset({0, 2})
+
+
+class RepologyUrlIndex:
+    """Indexes Repology projects referencing an allowlist of normalized upstream URLs."""
+
+    def __init__(self, target_urls: Iterable[str]) -> None:
+        self.target_urls = frozenset(target_urls)
+        self._link_id_to_url: dict[int, str] = {}
+        self.url_projects: dict[str, set[str]] = {}
+        self.nix_projects: set[str] = set()
+
+    def record_link(self, link_id_raw: str, url_raw: str) -> None:
+        normalized = normalize_url(url_raw)
+        if normalized not in self.target_urls:
+            return
+        if link_id_raw.isdigit():
+            self._link_id_to_url[int(link_id_raw)] = normalized
+
+    def record_package_links(
+        self, effname: str, family: str, links_raw: str | None
+    ) -> None:
+        if family == "nix":
+            self.nix_projects.add(effname)
+        if not self._link_id_to_url or not links_raw or links_raw == r"\N":
+            return
+        try:
+            entries = json.loads(links_raw)
+        except json.JSONDecodeError:
+            return
+        if not isinstance(entries, list):
+            return
+        for entry in entries:
+            if not isinstance(entry, list) or len(entry) < 2:
+                continue
+            link_type, link_id = entry[0], entry[1]
+            if link_type not in _UPSTREAM_LINK_TYPES or not isinstance(link_id, int):
+                continue
+            url = self._link_id_to_url.get(link_id)
+            if url is not None:
+                self.url_projects.setdefault(url, set()).add(effname)
+
+
 def parse_repology_dump(
     lines: Iterable[str],
     project_categories: ProjectCategoryMap,
+    url_index: RepologyUrlIndex | None = None,
 ) -> Iterator[RepologyPackageRow]:
-    """Stream package rows while populating project_categories from category_metapackages."""
+    """Stream package rows while populating project_categories and optional url_index."""
     section: str | None = None
     columns: list[str] = []
     raw_categories: dict[str, set[str]] = {}
     cat_idx = 0
     eff_idx = 1
+    link_id_idx = 0
+    link_url_idx = 1
+    pkg_links_idx = -1
 
     for line in lines:
         if line.startswith("COPY "):
             table_part = line[5 : line.find("(")].strip()
             table_name = table_part.split(".")[-1]
-            if table_name in ("category_metapackages", "packages"):
+            if table_name in ("category_metapackages", "links", "packages"):
+                if table_name == "links" and url_index is None:
+                    section = None
+                    continue
                 section = table_name
                 col_str = line[line.find("(") + 1 : line.rfind(")")]
                 columns = [c.strip().strip('"') for c in col_str.split(",")]
                 if table_name == "category_metapackages":
                     cat_idx = columns.index("category") if "category" in columns else 0
                     eff_idx = columns.index("effname") if "effname" in columns else 1
+                elif table_name == "links":
+                    link_id_idx = columns.index("id") if "id" in columns else 0
+                    link_url_idx = columns.index("url") if "url" in columns else 1
+                elif table_name == "packages":
+                    pkg_links_idx = columns.index("links") if "links" in columns else -1
                 continue
 
         if section == "category_metapackages":
@@ -331,6 +397,16 @@ def parse_repology_dump(
                 raw_categories.setdefault(parts[eff_idx], set()).add(parts[cat_idx])
             continue
 
+        if section == "links":
+            if line.startswith(r"\.") or line.startswith("\\."):
+                section = None
+                continue
+            if url_index is not None:
+                parts = line.rstrip("\r\n").split("\t")
+                if len(parts) > max(link_id_idx, link_url_idx):
+                    url_index.record_link(parts[link_id_idx], parts[link_url_idx])
+            continue
+
         if section == "packages":
             if line.startswith(r"\.") or line.startswith("\\."):
                 section = None
@@ -338,6 +414,15 @@ def parse_repology_dump(
 
             parsed = _parse_package_row(columns, line)
             if parsed is not None:
+                if url_index is not None and not parsed.shadow:
+                    raw_links = None
+                    if pkg_links_idx >= 0:
+                        parts = line.rstrip("\r\n").split("\t")
+                        if pkg_links_idx < len(parts):
+                            raw_links = parts[pkg_links_idx]
+                    url_index.record_package_links(
+                        parsed.effname, parsed.family, raw_links
+                    )
                 if parsed.effname not in project_categories:
                     prefix_cat = classify_effname_prefix(parsed.effname)
                     if prefix_cat is not None:
@@ -355,13 +440,37 @@ def do_fn(
         yield row.to_package_record()
 
 
-def run_pipeline(dump: Path, consumer: OutputConsumer) -> None:
+def run_pipeline(
+    dump: Path,
+    consumer: OutputConsumer,
+    *,
+    flathub_apps: list[FlathubApp] | None = None,
+    flathub_appstream: Path | None = None,
+    include_flathub: bool = False,
+) -> None:
+    if flathub_apps is None and (include_flathub or flathub_appstream is not None):
+        flathub_apps = load_flathub_appstream(flathub_appstream)
+
+    url_index = (
+        RepologyUrlIndex(collect_target_urls(flathub_apps)) if flathub_apps else None
+    )
     lines = stream_dump_lines(dump)
     project_categories: ProjectCategoryMap = {}
-    raw_records = parse_repology_dump(lines, project_categories)
+    raw_records = parse_repology_dump(lines, project_categories, url_index=url_index)
     repo_families: RepoFamilyMap = {}
-    packages = do_fn(raw_records, repo_families)
-    consumer(packages, repo_families, project_categories)
+    repology_packages = do_fn(raw_records, repo_families)
+
+    def _combined_records() -> Iterator[PackageRecord]:
+        yield from repology_packages
+        if flathub_apps and url_index is not None:
+            matched = match_flathub_apps(
+                flathub_apps, url_index.url_projects, url_index.nix_projects
+            )
+            if matched:
+                repo_families[FLATHUB_REPO_NAME] = FLATHUB_REPO_FAMILY
+                yield from matched
+
+    consumer(_combined_records(), repo_families, project_categories)
 
 
 def set_github_output(**kwargs: str) -> None:
@@ -437,7 +546,7 @@ def main(
 
     logger.info("Starting the pipeline!")
     consumer = SQLiteConsumer(output_file, batch_size, repos_config=repos_config)
-    run_pipeline(dump_file, consumer)
+    run_pipeline(dump_file, consumer, include_flathub=True)
 
     core_packages: int | None = None
     core_repos: int | None = None
