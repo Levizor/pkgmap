@@ -4,7 +4,7 @@ Cross-distribution Linux package name resolution.
 
 Different distributions often package the exact same software under different names (for example, `ninja` on Arch is `ninja-build` on Debian and Alpine; `bat` on Arch is `rust-bat` on Debian and Fedora; `fd` on Arch is `rust-fd-find` on Debian; Nixpkgs uses specific attribute paths). `pkgmap` provides an offline SQLite database and a companion Python library/CLI to translate package names between any pair of Linux distributions, resolve packages across all repositories, or look up native packages by upstream project name.
 
-Data is updated daily from [Repology](https://repology.org) and indexed for instant local lookups. On first run, `pkgmap` automatically downloads and decompresses the latest daily database snapshot (`~/.cache/pkgmap/`).
+Data is updated daily from [Repology](https://repology.org) (plus [Flathub](https://flathub.org) AppStream metadata for Flatpak desktop app IDs) and indexed for instant local lookups. On first run, `pkgmap` automatically downloads and decompresses the latest daily database snapshot (`~/.cache/pkgmap/`).
 
 - **PyPI**: [`pkgmap-py`](https://pypi.org/project/pkgmap-py/)
 - **Web Interface**: [levizor.github.io/pkgmap](https://levizor.github.io/pkgmap/) (runs 100% client-side via SQLite WebAssembly + OPFS)
@@ -111,8 +111,8 @@ pkgmap update --full
 
 | Variant | File | Compressed Size | Coverage | Default For |
 | :--- | :--- | :--- | :--- | :--- |
-| **Core** | `pkgmap-core.db` | ~12 MB | Top 10 repositories (Nixpkgs, Arch, AUR, Debian, Ubuntu, Fedora, Alpine, openSUSE, Gentoo, Void) | **CLI & Web UI** |
-| **Full** | `pkgmap.db` | ~40 MB | All 330+ Repology repositories | **Python Library** |
+| **Core** | `pkgmap-core.db` | ~12 MB | Top 11 repositories (Nixpkgs, Arch, AUR, Debian, Ubuntu, Fedora, Alpine, openSUSE, Gentoo, Void, Flathub) | **CLI & Web UI** |
+| **Full** | `pkgmap.db` | ~40 MB | All 330+ Repology repositories + Flathub | **Python Library** |
 
 - **CLI behavior**: Defaults to the **Core** database (`~/.cache/pkgmap/pkgmap-core.db`) unless the Full database is already downloaded locally or `--full` is passed. If you query a repository not present in Core, the CLI prompts you to run `pkgmap update --full`. You can also pass `--core` or `--full` to any CLI command (`resolve`, `update`, `repos`).
 - **Python library behavior**: Defaults to the **Full** database (`~/.cache/pkgmap/pkgmap.db`). Call `set_default_variant("core")` (or set `PKGMAP_DB_VARIANT=core`) to use the Core database instead.
@@ -194,4 +194,4 @@ You can customize behavior using environment variables:
 
 ## Attribution
 
-Data is sourced daily from [Repology](https://repology.org). Repology's data is published under the [CC-BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/) license.
+Data is sourced daily from [Repology](https://repology.org) (published under the [CC-BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/) license) and [Flathub](https://flathub.org) AppStream metadata (matched to Repology projects by normalized upstream URL).
