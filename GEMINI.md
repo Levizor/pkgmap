@@ -7,7 +7,7 @@ This document defines core conventions, architecture, and standards for `pkgmap`
 
 ## Architecture
 
-- **`pipeline/`**: Data extraction pipeline. Streams Repology database dumps (`.sql.zst`), extracts package-to-project mappings without loading multi-gigabyte SQL dumps into memory, and generates an optimized SQLite database (`pkgmap.db`).
+- **`src/pkgmap/pipeline.py` & `src/pkgmap/flathub.py`**: Data extraction pipeline. Streams Repology database dumps (`.sql.zst`) without loading multi-gigabyte SQL dumps into memory, indexes Flathub desktop app IDs from AppStream XML (`appstream.xml.gz`) by matching normalized upstream URLs via `RepologyUrlIndex`, and generates optimized SQLite databases (`pkgmap.db`, `pkgmap-core.db`).
 - **`src/pkgmap/`**: Python client library and CLI. Manages local caching (`~/.cache/pkgmap/pkgmap.db`), lazy database downloads from GitHub releases, and provides `resolve(package, from_repo, to_repo)`.
 - **`tests/`**: Unit and integration test suite using `pytest` and `tmp_path`.
 - **`.github/workflows/`**: Automation workflows for periodic database generation, release publishing, and library CI.
@@ -63,4 +63,4 @@ WHERE src_repo.name = ? AND src.package_name = ? AND dst_repo.name = ?;
 - **Type Safety**: Use modern lowercase collection type hints (`list[str]`, `dict[str, Any]`, etc.).
 - **Streaming & Memory Efficiency**: The pipeline must stream compressed data on the fly; never decompress the entire Repology SQL dump to disk or buffer it in memory.
 - **Testing**: Test all pipeline parsers and library functions using `pytest` and `tmp_path`.
-- **Attribution**: Always maintain clear attribution to Repology in documentation and release notes.
+- **Attribution**: Always maintain clear attribution to Repology and Flathub AppStream data in documentation and release notes.

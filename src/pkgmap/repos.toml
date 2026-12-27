@@ -9,7 +9,8 @@ repositories = [
     "alpine_edge",
     "opensuse_tumbleweed",
     "gentoo",
-    "void_x86_64"
+    "void_x86_64",
+    "flathub"
 ]
 
 [aliases]
