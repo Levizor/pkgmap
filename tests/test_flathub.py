@@ -63,11 +63,13 @@ def test_parse_flathub_appstream_plain_and_gzipped() -> None:
                 app_id="com.obsproject.Studio",
                 version="31.0.0",
                 urls=("obsproject.com", "github.com/obsproject/obs-studio"),
+                name="OBS Studio",
             ),
             FlathubApp(
                 app_id="org.prismlauncher.PrismLauncher",
                 version="9.4",
                 urls=("prismlauncher.org",),
+                name="Prism Launcher",
             ),
         ]
 
@@ -88,14 +90,39 @@ def test_match_flathub_apps_prefers_nix_and_skips_ambiguous() -> None:
             app_id="org.example.Ambiguous",
             version="2.0",
             urls=("ambiguous.example",),
+            name="Unmatched Name",
+        ),
+        FlathubApp(
+            app_id="org.mozilla.firefox",
+            version="135.0",
+            urls=("mozilla.org/firefox",),
+            name="Firefox",
+        ),
+        FlathubApp(
+            app_id="com.google.AndroidStudio",
+            version="2026.1",
+            urls=("developer.android.com/studio",),
+            name="Android Studio",
         ),
     ]
     url_projects = {
         "obsproject.com": {"obs-studio"},
         "shared.example": {"app-nix", "unrelated-other"},
         "ambiguous.example": {"dup-a", "dup-b"},
+        "mozilla.org/firefox": {"firefox", "firefox-esr", "firefox-beta"},
+        "developer.android.com/studio": {"android-studio", "android-studio-canary"},
     }
-    nix_projects = {"obs-studio", "app-nix", "dup-a", "dup-b"}
+    nix_projects = {
+        "obs-studio",
+        "app-nix",
+        "dup-a",
+        "dup-b",
+        "firefox",
+        "firefox-esr",
+        "firefox-beta",
+        "android-studio",
+        "android-studio-canary",
+    }
 
     matched = match_flathub_apps(apps, url_projects, nix_projects)
     assert matched == [
@@ -110,6 +137,18 @@ def test_match_flathub_apps_prefers_nix_and_skips_ambiguous() -> None:
             package_name="org.example.Shared",
             effname="app-nix",
             version="1.0",
+        ),
+        PackageRecord(
+            repo="flathub",
+            package_name="org.mozilla.firefox",
+            effname="firefox",
+            version="135.0",
+        ),
+        PackageRecord(
+            repo="flathub",
+            package_name="com.google.AndroidStudio",
+            effname="android-studio",
+            version="2026.1",
         ),
     ]
 

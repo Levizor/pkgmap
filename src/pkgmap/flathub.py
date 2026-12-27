@@ -19,6 +19,7 @@ FLATHUB_REPO_FAMILY = "flathub"
 _DESKTOP_COMPONENT_TYPES = frozenset({"desktop-application", "desktop"})
 _MATCH_URL_TYPES = frozenset({"homepage", "vcs-browser"})
 _GITHUB_BLOB_RE = re.compile(r"^(/[^/]+/[^/]+)/(?:tree|blob|releases)/.*$")
+_NON_ALNUM_RE = re.compile(r"[^a-z0-9]+")
 
 
 class FlathubApp(NamedTuple):
@@ -27,6 +28,11 @@ class FlathubApp(NamedTuple):
     app_id: str
     version: str | None
     urls: tuple[str, ...]
+    name: str | None = None
+
+
+def _normalize_slug(text: str) -> str:
+    return _NON_ALNUM_RE.sub("-", text.strip().lower()).strip("-")
 
 
 def normalize_url(raw_url: str) -> str | None:
@@ -94,7 +100,12 @@ def parse_flathub_appstream(raw_xml: bytes) -> list[FlathubApp]:
                 seen_urls.add(normalized)
                 urls.append(normalized)
 
-        apps.append(FlathubApp(app_id=app_id, version=version, urls=tuple(urls)))
+        name_el = comp.find("name")
+        name = name_el.text.strip() if name_el is not None and name_el.text else None
+
+        apps.append(
+            FlathubApp(app_id=app_id, version=version, urls=tuple(urls), name=name)
+        )
 
     return apps
 
@@ -121,6 +132,25 @@ def load_flathub_appstream(
     return apps
 
 
+def _pick_url_candidate(app: FlathubApp, pool: set[str]) -> str | None:
+    if len(pool) == 1:
+        return next(iter(pool))
+    # Multiple projects often share an upstream homepage (e.g. firefox vs firefox-esr,
+    # discord vs discord-canary); disambiguate only by exact match against app metadata.
+    slugs: list[str] = []
+    if app.name:
+        slug = _normalize_slug(app.name)
+        if slug:
+            slugs.append(slug)
+    tail = _normalize_slug(app.app_id.rsplit(".", 1)[-1])
+    if tail and tail not in slugs:
+        slugs.append(tail)
+    for slug in slugs:
+        if slug in pool:
+            return slug
+    return None
+
+
 def match_flathub_apps(
     apps: Sequence[FlathubApp],
     url_projects: dict[str, set[str]],
@@ -139,10 +169,10 @@ def match_flathub_apps(
         # Prefer projects packaged in nixpkgs when multiple unrelated projects share a URL.
         nix_candidates = candidates & nix_projects
         chosen_pool = nix_candidates if nix_candidates else candidates
-        if len(chosen_pool) != 1:
+        effname = _pick_url_candidate(app, chosen_pool)
+        if effname is None:
             continue
 
-        effname = next(iter(chosen_pool))
         records.append(
             PackageRecord(
                 repo=FLATHUB_REPO_NAME,
