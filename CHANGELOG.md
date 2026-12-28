@@ -1,5 +1,21 @@
 # Changelog
 
+## [0.6.0](https://github.com/Levizor/pkgmap/compare/v0.5.1...v0.6.0) (2026-12-28)
+
+
+### Features
+
+* add stale DB refresh check and thread variant through resolver ([142f75b](https://github.com/Levizor/pkgmap/commit/142f75b33117a16276eec85e77dcb9a45b0db648))
+* add stale DB refresh check and thread variant through resolver ([adc425a](https://github.com/Levizor/pkgmap/commit/adc425a55816b9b116c09d4426458cb408286404))
+* **flathub:** disambiguate shared-URL matches by exact name or app-id tail ([02bbeab](https://github.com/Levizor/pkgmap/commit/02bbeabd872bb7cf994bcfa078eaad9a6da105c7))
+* **flathub:** index Flathub desktop apps via AppStream URL matching ([b56189b](https://github.com/Levizor/pkgmap/commit/b56189ba0604547af7731ec9743592b67836ccb3))
+* **flathub:** index Flathub desktop apps via AppStream URL matching ([bd71f8f](https://github.com/Levizor/pkgmap/commit/bd71f8faed7602b9e5f161b185de0ff4d442ee4a))
+
+
+### Documentation
+
+* note Flathub AppStream source in README and GEMINI.md ([f9d558f](https://github.com/Levizor/pkgmap/commit/f9d558fea1fd443877e9a6421b5d70906d370d77))
+
 ## [0.5.1](https://github.com/Levizor/pkgmap/compare/v0.5.0...v0.5.1) (2026-12-25)
 
 
