@@ -2,7 +2,7 @@ import sqlite3
 from collections.abc import Sequence
 from pathlib import Path
 
-from pkgmap.db import ensure_database
+from pkgmap.db import DatabaseVariant, ensure_database
 from pkgmap.schema import (
     PackageCategory,
     PackageResolution,
@@ -125,11 +125,15 @@ def get_missing_repositories(
     repos: Sequence[str],
     db_path: Path | str | None = None,
     fallback: bool = False,
+    variant: DatabaseVariant | None = None,
+    max_age_days: float | None = None,
 ) -> list[str]:
     """Return any repository names from `repos` that cannot be resolved in the database."""
     if not repos:
         return []
-    conn = sqlite3.connect(ensure_database(db_path))
+    conn = sqlite3.connect(
+        ensure_database(db_path, variant=variant, max_age_days=max_age_days)
+    )
     try:
         return [r for r in repos if find_repo_name(conn, r, fallback=fallback) is None]
     finally:
@@ -161,6 +165,8 @@ def resolve_batch_all(
     to_repo: str | None = None,
     db_path: Path | str | None = None,
     fallback: bool = False,
+    variant: DatabaseVariant | None = None,
+    max_age_days: float | None = None,
 ) -> dict[str, list[PackageResolution]]:
     """Resolve a batch of packages or projects, returning all matches for each package."""
     if not packages:
@@ -168,7 +174,9 @@ def resolve_batch_all(
 
     results: dict[str, list[PackageResolution]] = {pkg: [] for pkg in packages}
     unique_pkgs = list(dict.fromkeys(packages))
-    conn = sqlite3.connect(ensure_database(db_path))
+    conn = sqlite3.connect(
+        ensure_database(db_path, variant=variant, max_age_days=max_age_days)
+    )
 
     try:
         cursor = conn.cursor()
@@ -357,6 +365,8 @@ def resolve_batch(
     to_repo: str | None = None,
     db_path: Path | str | None = None,
     fallback: bool = False,
+    variant: DatabaseVariant | None = None,
+    max_age_days: float | None = None,
 ) -> dict[str, PackageResolution | None]:
     """Resolve a batch of packages or projects, returning the first match for each package."""
     all_res = resolve_batch_all(
@@ -365,6 +375,8 @@ def resolve_batch(
         to_repo=to_repo,
         db_path=db_path,
         fallback=fallback,
+        variant=variant,
+        max_age_days=max_age_days,
     )
     return {pkg: matches[0] if matches else None for pkg, matches in all_res.items()}
 
@@ -375,6 +387,8 @@ def resolve_all(
     to_repo: str | None = None,
     db_path: Path | str | None = None,
     fallback: bool = False,
+    variant: DatabaseVariant | None = None,
+    max_age_days: float | None = None,
 ) -> list[PackageResolution]:
     """Resolve all equivalent packages across target repository or all repositories."""
     return resolve_batch_all(
@@ -383,6 +397,8 @@ def resolve_all(
         to_repo=to_repo,
         db_path=db_path,
         fallback=fallback,
+        variant=variant,
+        max_age_days=max_age_days,
     ).get(package, [])
 
 
@@ -392,6 +408,8 @@ def resolve(
     to_repo: str | None = None,
     db_path: Path | str | None = None,
     fallback: bool = False,
+    variant: DatabaseVariant | None = None,
+    max_age_days: float | None = None,
 ) -> PackageResolution | None:
     """Resolve a package or project to its primary equivalent."""
     return resolve_batch(
@@ -400,6 +418,8 @@ def resolve(
         to_repo=to_repo,
         db_path=db_path,
         fallback=fallback,
+        variant=variant,
+        max_age_days=max_age_days,
     ).get(package)
 
 
@@ -408,6 +428,8 @@ def resolve_project(
     to_repo: str | None = None,
     db_path: Path | str | None = None,
     fallback: bool = False,
+    variant: DatabaseVariant | None = None,
+    max_age_days: float | None = None,
 ) -> list[PackageResolution]:
     """Resolve packages matching the canonical upstream project name."""
     return resolve_all(
@@ -416,12 +438,18 @@ def resolve_project(
         to_repo=to_repo,
         db_path=db_path,
         fallback=fallback,
+        variant=variant,
+        max_age_days=max_age_days,
     )
 
 
-def list_repositories(db_path: Path | str | None = None) -> list[Repository]:
+def list_repositories(
+    db_path: Path | str | None = None,
+    variant: DatabaseVariant | None = None,
+    max_age_days: float | None = None,
+) -> list[Repository]:
     """Return all repositories registered in the package database."""
-    resolved_db = ensure_database(db_path)
+    resolved_db = ensure_database(db_path, variant=variant, max_age_days=max_age_days)
     conn = sqlite3.connect(resolved_db)
     try:
         cursor = conn.cursor()

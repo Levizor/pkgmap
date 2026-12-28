@@ -238,3 +238,105 @@ def test_ensure_database_fetches_when_missing(tmp_path: Path) -> None:
         res = ensure_database(db_path=missing_db)
         assert res == missing_db.resolve()
         mock_update.assert_called_once()
+
+
+def test_ensure_database_skips_refresh_for_explicit_db_path(
+    tmp_path: Path, monkeypatch
+) -> None:
+    import os
+    import time
+
+    custom_db = tmp_path / "custom.sqlite"
+    custom_db.write_bytes(b"custom")
+    old = time.time() - 30 * 86400
+    os.utime(custom_db, (old, old))
+
+    with patch("pkgmap.db.get_latest_database_release") as mock_latest:
+        res = ensure_database(db_path=custom_db, max_age_days=7)
+        assert res == custom_db.resolve()
+        mock_latest.assert_not_called()
+
+    monkeypatch.setenv("PKGMAP_DB_PATH", str(custom_db))
+    with patch("pkgmap.db.get_latest_database_release") as mock_latest:
+        res = ensure_database(max_age_days=7)
+        assert res == custom_db.resolve()
+        mock_latest.assert_not_called()
+
+
+def test_ensure_database_refreshes_stale_default_cache(
+    tmp_path: Path, monkeypatch
+) -> None:
+    import os
+    import time
+
+    monkeypatch.delenv("PKGMAP_DB_PATH", raising=False)
+    monkeypatch.delenv("PKGMAP_DB_VARIANT", raising=False)
+    cached_db = tmp_path / "pkgmap-core.db"
+    cached_db.write_bytes(b"old")
+    old = time.time() - 10 * 86400
+    os.utime(cached_db, (old, old))
+    monkeypatch.setattr("pkgmap.db.DEFAULT_CORE_DB_PATH", cached_db)
+
+    # Fresh cache skips network lookup.
+    os.utime(cached_db, (time.time(), time.time()))
+    with patch("pkgmap.db.get_latest_database_release") as mock_latest:
+        assert ensure_database(variant="core", max_age_days=7) == cached_db.resolve()
+        mock_latest.assert_not_called()
+
+    # Stale cache with matching tag updates checked_at without downloading.
+    os.utime(cached_db, (old, old))
+    cached_db.with_name(f"{cached_db.name}.meta.json").write_text(
+        json.dumps({"tag": "db-2026-12-20", "checked_at": old}), encoding="utf-8"
+    )
+    with (
+        patch(
+            "pkgmap.db.get_latest_database_release",
+            return_value=("db-2026-12-20", "https://example.invalid/core.zst"),
+        ),
+        patch("pkgmap.db.update_database") as mock_update,
+    ):
+        assert ensure_database(variant="core", max_age_days=7) == cached_db.resolve()
+        mock_update.assert_not_called()
+
+    # Stale cache with newer tag updates database.
+    cached_db.with_name(f"{cached_db.name}.meta.json").write_text(
+        json.dumps({"tag": "db-2026-12-20", "checked_at": old}), encoding="utf-8"
+    )
+    with (
+        patch(
+            "pkgmap.db.get_latest_database_release",
+            return_value=("db-2026-12-28", "https://example.invalid/new.zst"),
+        ),
+        patch(
+            "pkgmap.db.update_database", return_value=cached_db.resolve()
+        ) as mock_update,
+    ):
+        assert ensure_database(variant="core", max_age_days=7) == cached_db.resolve()
+        mock_update.assert_called_once_with(
+            db_path=cached_db.resolve(),
+            url="https://example.invalid/new.zst",
+            show_progress=True,
+            variant="core",
+            release_tag="db-2026-12-28",
+        )
+
+
+def test_ensure_database_stale_refresh_fails_open_when_offline(
+    tmp_path: Path, monkeypatch
+) -> None:
+    import os
+    import time
+
+    monkeypatch.delenv("PKGMAP_DB_PATH", raising=False)
+    monkeypatch.delenv("PKGMAP_DB_VARIANT", raising=False)
+    cached_db = tmp_path / "pkgmap-core.db"
+    cached_db.write_bytes(b"cached")
+    old = time.time() - 10 * 86400
+    os.utime(cached_db, (old, old))
+    monkeypatch.setattr("pkgmap.db.DEFAULT_CORE_DB_PATH", cached_db)
+
+    with patch(
+        "pkgmap.db.get_latest_database_release",
+        side_effect=RuntimeError("offline"),
+    ):
+        assert ensure_database(variant="core", max_age_days=7) == cached_db.resolve()

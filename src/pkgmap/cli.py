@@ -1,10 +1,12 @@
 import json
+import os
 from pathlib import Path
 from typing import Annotated
 
 import typer
 
 from pkgmap.db import (
+    DEFAULT_MAX_AGE_DAYS,
     DatabaseVariant,
     get_database_path,
     resolve_cli_variant,
@@ -125,6 +127,13 @@ def resolve_cmd(
         Path | None,
         typer.Option("--db-path", help="Custom path to pkgmap.db database"),
     ] = None,
+    no_update: Annotated[
+        bool,
+        typer.Option(
+            "--no-update",
+            help="Skip automatic staleness check for the cached database",
+        ),
+    ] = False,
 ) -> None:
     """Resolve one or more package names across Linux distributions."""
     if project and from_repo:
@@ -136,12 +145,22 @@ def resolve_cmd(
 
     variant = _select_variant(core=core, full=full)
     effective_from = from_repo if not project else None
+    skip_update = no_update or os.environ.get("PKGMAP_NO_UPDATE", "").strip() in (
+        "1",
+        "true",
+        "yes",
+    )
+    max_age_days = (
+        None if (skip_update or db_path is not None) else DEFAULT_MAX_AGE_DAYS
+    )
     batch_results = resolve_batch_all(
         packages,
         from_repo=effective_from,
         to_repo=to_repo,
         db_path=db_path,
         fallback=fallback,
+        variant=variant,
+        max_age_days=max_age_days,
     )
 
     is_batch = len(packages) > 1
@@ -159,7 +178,9 @@ def resolve_cmd(
                 typer.secho(msg, fg=typer.colors.YELLOW)
 
             requested_repos = [r for r in (from_repo, to_repo) if r]
-            missing_repos = get_missing_repositories(requested_repos, db_path=db_path)
+            missing_repos = get_missing_repositories(
+                requested_repos, db_path=db_path, variant=variant
+            )
             if missing_repos and variant == "core":
                 missing_str = ", ".join(f"'{r}'" for r in missing_repos)
                 typer.secho(
@@ -259,10 +280,27 @@ def repos_cmd(
         Path | None,
         typer.Option("--db-path", help="Custom path to pkgmap.db database"),
     ] = None,
+    no_update: Annotated[
+        bool,
+        typer.Option(
+            "--no-update",
+            help="Skip automatic staleness check for the cached database",
+        ),
+    ] = False,
 ) -> None:
     """List all available distributions and repositories."""
-    _select_variant(core=core, full=full)
-    repos = list_repositories(db_path=db_path)
+    variant = _select_variant(core=core, full=full)
+    skip_update = no_update or os.environ.get("PKGMAP_NO_UPDATE", "").strip() in (
+        "1",
+        "true",
+        "yes",
+    )
+    max_age_days = (
+        None if (skip_update or db_path is not None) else DEFAULT_MAX_AGE_DAYS
+    )
+    repos = list_repositories(
+        db_path=db_path, variant=variant, max_age_days=max_age_days
+    )
     typer.echo(f"{'Repository':<25} {'Family':<15} {'Packages':>10}")
     typer.echo("-" * 52)
     for r in sorted(repos, key=lambda x: x.name):
